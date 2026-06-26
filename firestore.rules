@@ -1,0 +1,293 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(uid) {
+      return signedIn() && request.auth.uid == uid;
+    }
+
+    // Reads the requesting user's role from their profile doc.
+    // Counts as one extra read per write that invokes isAdmin/isSystemAdmin.
+    function getRole() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('role', 'student');
+    }
+
+    function isAdmin() {
+      return signedIn() && getRole() in ['system_admin', 'uni_admin'];
+    }
+
+    function isSystemAdmin() {
+      return signedIn() && getRole() == 'system_admin';
+    }
+
+    // ── Catalog collections (read-only for students; write requires admin) ──
+    // Note: dev seed scripts must be run by a user with system_admin or
+    // uni_admin role. Assign the role in Firestore Console first, then run
+    // the seed target: flutter run -t lib/dev_seed_all.dart
+
+    match /universities/{id} {
+      allow read: if true;
+      allow create, update: if isAdmin();
+      allow delete: if false;
+    }
+
+    match /internships/{id} {
+      allow read: if true;
+      allow create, update: if isAdmin();
+      allow delete: if false;
+    }
+
+    match /career_insights/{id} {
+      allow read: if true;
+      allow create, update: if isAdmin();
+      allow delete: if false;
+    }
+
+    match /community_stories/{id} {
+      allow read: if true;
+      allow create, update: if isAdmin();
+      allow delete: if false;
+    }
+
+    match /aastmt_colleges/{id} {
+      allow read: if true;
+      allow create, update: if isAdmin();
+      allow delete: if false;
+
+      // Per-program subcollections (career_prospects + financial_estimate)
+      match /programs/{programId} {
+        allow read: if true;
+        allow create, update: if isAdmin();
+        allow delete: if false;
+
+        match /career_prospects/{docId} {
+          allow read: if true;
+          allow create, update: if isAdmin()
+            && request.resource.data.schemaVersion is int
+            && request.resource.data.schemaVersion >= 1
+            && request.resource.data.dataStatus in ['available', 'unavailable']
+            && (request.resource.data.dataStatus == 'unavailable'
+                || (request.resource.data.get('employmentRatePercent', 50) is int
+                    && request.resource.data.get('employmentRatePercent', 50) >= 0
+                    && request.resource.data.get('employmentRatePercent', 50) <= 100));
+          allow delete: if false;
+        }
+
+        match /financial_estimate/{docId} {
+          allow read: if true;
+          allow create, update: if isAdmin()
+            && request.resource.data.schemaVersion is int
+            && request.resource.data.schemaVersion >= 1
+            && request.resource.data.dataStatus in ['available', 'unavailable'];
+          allow delete: if false;
+        }
+      }
+    }
+
+    // Same subcollection pattern for arab_institutions
+    match /arab_institutions/{id} {
+      allow read: if true;
+      allow create, update: if isAdmin();
+      allow delete: if false;
+
+      match /programs/{programId} {
+        allow read: if true;
+        allow create, update: if isAdmin();
+        allow delete: if false;
+
+        match /career_prospects/{docId} {
+          allow read: if true;
+          allow create, update: if isAdmin();
+          allow delete: if false;
+        }
+
+        match /financial_estimate/{docId} {
+          allow read: if true;
+          allow create, update: if isAdmin();
+          allow delete: if false;
+        }
+      }
+    }
+
+    // Curated home testimonials.
+    match /feedbacks/{id} {
+      allow read: if true;
+      allow create, update: if isAdmin()
+        && request.resource.data.keys().hasAll([
+          'name',
+          'stars',
+          'review',
+          'sortOrder',
+        ])
+        && request.resource.data.name is string
+        && request.resource.data.name.size() >= 1
+        && request.resource.data.name.size() <= 120
+        && request.resource.data.stars is int
+        && request.resource.data.stars >= 1
+        && request.resource.data.stars <= 5
+        && request.resource.data.review is string
+        && request.resource.data.review.size() >= 10
+        && request.resource.data.review.size() <= 2000
+        && request.resource.data.sortOrder is int
+        && request.resource.data.sortOrder >= 0
+        && request.resource.data.sortOrder <= 1000;
+      allow delete: if false;
+    }
+
+    // Survey template — admin write; public read.
+    match /surveys/{id} {
+      allow read: if true;
+      allow create, update: if isAdmin()
+        && id == 'pathify_placement_v1'
+        && request.resource.data.keys().hasAll([
+          'schemaVersion',
+          'title',
+          'questions',
+        ])
+        && request.resource.data.schemaVersion is int
+        && request.resource.data.schemaVersion >= 1
+        && request.resource.data.schemaVersion <= 100
+        && request.resource.data.title is string
+        && request.resource.data.title.size() >= 1
+        && request.resource.data.title.size() <= 200
+        && request.resource.data.questions is list
+        && request.resource.data.questions.size() >= 1
+        && request.resource.data.questions.size() <= 30;
+      allow delete: if false;
+    }
+
+    // Legacy app-level feedback form submissions.
+    match /feedback_submissions/{id} {
+      allow create: if signedIn()
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.name is string
+        && request.resource.data.name.size() >= 1
+        && request.resource.data.name.size() <= 120
+        && request.resource.data.stars is int
+        && request.resource.data.stars >= 1
+        && request.resource.data.stars <= 5
+        && request.resource.data.review is string
+        && request.resource.data.review.size() >= 5
+        && request.resource.data.review.size() <= 2000;
+      // Admins can read submissions; nobody can update or delete.
+      allow read: if isAdmin();
+      allow update, delete: if false;
+    }
+
+    // ── Per-entity reviews (Phase 2) ────────────────────────────────────
+    match /reviews/{reviewId} {
+      // Anyone can read (client filters by status).
+      allow read: if true;
+
+      // Signed-in users can submit reviews.
+      allow create: if signedIn()
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.targetType in ['college', 'university', 'institution']
+        && request.resource.data.targetId is string
+        && request.resource.data.targetId.size() >= 1
+        && request.resource.data.stars is int
+        && request.resource.data.stars >= 1
+        && request.resource.data.stars <= 5
+        && request.resource.data.text is string
+        && request.resource.data.text.size() >= 10
+        && request.resource.data.text.size() <= 1000
+        && request.resource.data.status == 'pending';
+
+      // Only admins can approve / reject (update status field).
+      allow update: if isAdmin();
+
+      allow delete: if false;
+    }
+
+    // ── Q&A (Phase 3) ─────────────────────────────────────────────────
+    match /questions/{questionId} {
+      allow read: if true;
+      allow create: if signedIn()
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.targetType in ['college', 'university', 'institution']
+        && request.resource.data.targetId is string
+        && request.resource.data.targetId.size() >= 1
+        && request.resource.data.question is string
+        && request.resource.data.question.size() >= 10
+        && request.resource.data.question.size() <= 500
+        && request.resource.data.status == 'pending';
+      allow update: if isAdmin();
+      allow delete: if false;
+    }
+
+    // ── Audit log (Phase 11) ────────────────────────────────────────────
+    match /audit_logs/{logId} {
+      allow read: if isAdmin();
+      allow create: if isAdmin();
+      allow update, delete: if false;
+    }
+    // Collection-group queries (e.g. INSIGHTS labor-market tab).
+    // Nested rules under aastmt_colleges/... alone do not satisfy collectionGroup().
+    match /{path=**}/career_prospects/{docId} {
+      allow read: if docId == 'main';
+      allow create, update: if isAdmin()
+        && docId == 'main'
+        && request.resource.data.schemaVersion is int
+        && request.resource.data.schemaVersion >= 1
+        && request.resource.data.dataStatus in ['available', 'unavailable']
+        && (request.resource.data.dataStatus == 'unavailable'
+            || (request.resource.data.get('employmentRatePercent', 50) is int
+                && request.resource.data.get('employmentRatePercent', 50) >= 0
+                && request.resource.data.get('employmentRatePercent', 50) <= 100));
+      allow delete: if false;
+    }
+
+    match /{path=**}/financial_estimate/{docId} {
+      allow read: if docId == 'main';
+      allow create, update: if isAdmin()
+        && docId == 'main'
+        && request.resource.data.schemaVersion is int
+        && request.resource.data.schemaVersion >= 1
+        && request.resource.data.dataStatus in ['available', 'unavailable'];
+      allow delete: if false;
+    }
+
+    match /users/{uid} {
+      allow read, write: if isOwner(uid);
+
+      match /favorites/{fid} {
+        allow read, write: if isOwner(uid);
+      }
+
+      match /savedStories/{sid} {
+        allow read, write: if isOwner(uid);
+      }
+
+      match /chat_messages/{messageId} {
+        allow read: if isOwner(uid);
+        allow create: if isOwner(uid)
+          && request.resource.data.keys().hasAll(['role', 'content', 'createdAt'])
+          && request.resource.data.role in ['user', 'assistant']
+          && request.resource.data.content is string
+          && request.resource.data.content.size() >= 1
+          && request.resource.data.content.size() <= 8000
+          && request.resource.data.createdAt is timestamp;
+        allow update: if isOwner(uid)
+          && request.resource.data.role in ['user', 'assistant']
+          && request.resource.data.content is string
+          && request.resource.data.content.size() >= 1
+          && request.resource.data.content.size() <= 8000;
+        allow delete: if isOwner(uid);
+      }
+
+      match /notifications/{notificationId} {
+        allow read, update: if isOwner(uid);
+        allow create: if isOwner(uid) || isAdmin();
+        allow delete: if isOwner(uid);
+      }
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

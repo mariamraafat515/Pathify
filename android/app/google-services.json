@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "1086888638015",
+    "project_id": "pathify-b255b",
+    "storage_bucket": "pathify-b255b.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:1086888638015:android:2c8e168cb727e3016aea8a",
+        "android_client_info": {
+          "package_name": "com.example.pathify.pathify"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAHne8kA3HQQ_bzu7HCh2_ywm3FtL1E0ZM"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
